@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="token" content="{{TOKEN}}">
+  <title>Desktop Cleaner</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Desktop Cleaner</h1>
+    <p>Find duplicates and big old files. You review everything before it goes to the Trash.</p>
+  </header>
+
+  <main>
+    <form id="setup">
+      <fieldset>
+        <legend>Folders to scan</legend>
+        <div id="folders" class="chips"></div>
+        <label class="custom">Another folder in your home (optional)
+          <input id="custom" type="text" placeholder="~/Documents/Old photos" autocomplete="off" spellcheck="false">
+        </label>
+      </fieldset>
+      <div class="row">
+        <label>Big means at least
+          <select id="minMb">
+            <option value="10">10 MB</option><option value="50" selected>50 MB</option>
+            <option value="100">100 MB</option><option value="500">500 MB</option>
+          </select>
+        </label>
+        <label>Old means unchanged for
+          <select id="minDays">
+            <option value="30">1 month</option><option value="90">3 months</option>
+            <option value="180" selected>6 months</option><option value="365">1 year</option>
+          </select>
+        </label>
+        <button class="primary" id="scan" type="submit">Scan</button>
+      </div>
+    </form>
+
+    <p id="message" role="status" hidden></p>
+
+    <section id="progress" hidden>
+      <div class="line"><span id="phase"></span><button type="button" id="cancel">Stop scan</button></div>
+      <progress id="bar"></progress>
+    </section>
+
+    <section id="results" hidden>
+      <p id="summary"></p>
+      <div class="tabs" role="group" aria-label="Results to show">
+        <button type="button" id="tabDup" aria-pressed="true"></button>
+        <button type="button" id="tabBig" aria-pressed="false"></button>
+        <button type="button" id="selectCopies">Select extra copies</button>
+      </div>
+      <div id="list"></div>
+    </section>
+  </main>
+
+  <footer id="bar-bottom" hidden>
+    <span id="picked"></span>
+    <button type="button" id="clear">Clear</button>
+    <button type="button" id="review" class="primary">Review</button>
+  </footer>
+
+  <dialog id="confirm" aria-labelledby="confirmTitle">
+    <h2 id="confirmTitle"></h2>
+    <p>You can put files back from the Trash until you empty it.</p>
+    <ul id="confirmList"></ul>
+    <div class="actions">
+      <button type="button" id="back">Go back</button>
+      <button type="button" id="trash" class="danger">Move to Trash</button>
+    </div>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>
