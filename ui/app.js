@@ -3,6 +3,7 @@ const token = document.querySelector("meta[name=token]").content;
 const $ = (id) => document.getElementById(id);
 const PAGE = 100; // rows drawn at a time, so huge results stay fast
 
+let words = {};
 let result = null;
 let tab = "dup";
 let shown = PAGE;
@@ -46,12 +47,22 @@ function say(text) {
   $("message").hidden = !text;
 }
 
-async function loadFolders() {
-  for (const name of await api("/api/folders")) {
+async function loadComputer() {
+  const computer = await api("/api/computer");
+  words = computer.words;
+  for (const node of document.querySelectorAll("[data-word]")) node.textContent = words[node.dataset.word];
+  $("custom").placeholder = words.example;
+  for (const { label, value } of computer.details) {
+    const item = el("div");
+    item.append(el("dt", "", label), el("dd", "", value));
+    $("computer").append(item);
+  }
+  $("computer").hidden = !computer.details.length;
+  for (const { name, path } of computer.folders) {
     const label = el("label");
     const box = el("input");
     box.type = "checkbox";
-    box.value = `~/${name}`;
+    box.value = path;
     box.checked = name === "Desktop" || name === "Downloads";
     label.append(box, name);
     $("folders").append(label);
@@ -110,7 +121,7 @@ function render() {
     const extra = result.groups.reduce((sum, g) => sum + total(g.slice(1)), 0);
     let text = `Checked ${count(result.filesSeen, "file")}. Extra copies take up ${size(extra)}, and big old files take up ${size(total(result.bigOld))}.`;
     if (result.unreadable) {
-      text += ` ${count(result.unreadable, "item")} couldn't be read. If macOS asked about folder access, allow it for Terminal in System Preferences > Security & Privacy > Files and Folders.`;
+      text += ` ${count(result.unreadable, "item")} couldn't be read. ${words.unreadable}`;
     }
     $("summary").textContent = text;
     $("tabDup").textContent = `Duplicates (${result.groups.length})`;
@@ -178,7 +189,7 @@ function fileRow(id, keep) {
   about.append(name, el("div", "where", `${f.folder} · changed ${date}`));
   label.append(box, thumb, about);
 
-  const reveal = el("button", "", "Show in Finder");
+  const reveal = el("button", "", words.reveal);
   reveal.type = "button";
   reveal.onclick = () => api("/api/reveal", { id }).catch((e) => say(e.message));
   row.append(label, el("span", "size", size(f.size)), reveal);
@@ -216,7 +227,7 @@ $("selectCopies").onclick = () => {
 
 $("review").onclick = () => {
   const ids = [...selected].sort((a, b) => result.files[b].size - result.files[a].size);
-  $("confirmTitle").textContent = `Move ${count(ids.length, "file")} (${size(total(ids))}) to the Trash?`;
+  $("confirmTitle").textContent = `Move ${count(ids.length, "file")} (${size(total(ids))}) to the ${words.trash}?`;
   $("confirmList").replaceChildren(...ids.map((id) => {
     const f = result.files[id];
     const item = el("li");
@@ -234,7 +245,7 @@ $("trash").onclick = async () => {
   $("trash").textContent = "Moving…";
   try {
     const done = await api("/api/trash", { ids: [...selected] });
-    let text = `Moved ${count(done.moved, "file")} (${size(done.bytes)}) to the Trash. Empty the Trash to get the space back.`;
+    let text = `Moved ${count(done.moved, "file")} (${size(done.bytes)}) to the ${words.trash}. Empty it to get the space back.`;
     if (done.failed.length) {
       text += `\n${count(done.failed.length, "file")} not moved:`;
       for (const f of done.failed.slice(0, 10)) text += `\n${f.path}: ${f.reason}`;
@@ -247,11 +258,11 @@ $("trash").onclick = async () => {
     say(e.message);
   } finally {
     $("trash").disabled = $("back").disabled = false;
-    $("trash").textContent = "Move to Trash";
+    $("trash").textContent = `Move to ${words.trash}`;
     $("confirm").close();
     window.scrollTo(0, 0);
   }
 };
 $("confirm").addEventListener("cancel", (e) => { if ($("trash").disabled) e.preventDefault(); });
 
-loadFolders().then(watch).catch((e) => say(e.message));
+loadComputer().then(watch).catch((e) => say(e.message));

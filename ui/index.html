@@ -10,7 +10,8 @@
 <body>
   <header>
     <h1>Desktop Cleaner</h1>
-    <p>Find duplicates and big old files. You review everything before it goes to the Trash.</p>
+    <p>Find duplicates and big old files. You review everything before it goes to the <span data-word="trash">Trash</span>.</p>
+    <dl id="computer" hidden></dl>
   </header>
 
   <main>
@@ -18,8 +19,8 @@
       <fieldset>
         <legend>Folders to scan</legend>
         <div id="folders" class="chips"></div>
-        <label class="custom">Another folder in your home (optional)
-          <input id="custom" type="text" placeholder="~/Documents/Old photos" autocomplete="off" spellcheck="false">
+        <label class="custom">Another folder in your home folder (optional)
+          <input id="custom" type="text" autocomplete="off" spellcheck="false">
         </label>
       </fieldset>
       <div class="row">
@@ -65,11 +66,11 @@
 
   <dialog id="confirm" aria-labelledby="confirmTitle">
     <h2 id="confirmTitle"></h2>
-    <p>You can put files back from the Trash until you empty it.</p>
+    <p>You can put files back from the <span data-word="trash">Trash</span> until you empty it.</p>
     <ul id="confirmList"></ul>
     <div class="actions">
       <button type="button" id="back">Go back</button>
-      <button type="button" id="trash" class="danger">Move to Trash</button>
+      <button type="button" id="trash" class="danger">Move to <span data-word="trash">Trash</span></button>
     </div>
   </dialog>
   <script src="/app.js"></script>

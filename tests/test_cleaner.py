@@ -1,6 +1,8 @@
 """Run with: python3 -m unittest discover tests"""
+import glob
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -8,11 +10,14 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app
+import computer
+import scanner
 import trash
 from scanner import ScanCancelled, scan
 
@@ -22,7 +27,7 @@ class TempHome(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
-        patch = mock.patch.dict(os.environ, {"HOME": str(self.home)})
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home), "USERPROFILE": str(self.home)})
         patch.start()
         self.addCleanup(patch.stop)
         self.desk = self.home / "Desktop"
@@ -56,7 +61,8 @@ class ScannerTest(TempHome):
 
     def test_skips_links_hidden_empty_packages_and_projects(self):
         real = self.put("real.txt")
-        os.symlink(real, self.desk / "link.txt")
+        if not computer.IS_WINDOWS:  # Windows needs admin rights to make one
+            os.symlink(real, self.desk / "link.txt")
         os.link(real, self.desk / "hard.txt")
         for name in (".hidden", "My.app/x", "code/x", "node_modules/x"):
             self.put(name)
@@ -69,25 +75,19 @@ class ScannerTest(TempHome):
         self.put("sub/a.txt")
         self.assertEqual(self.groups(self.desk, self.desk / "sub"), [])
 
-    def test_library_is_skipped_when_scanning_home(self):
+    def test_app_data_is_skipped_when_scanning_home(self):
         self.put("a.txt")
-        (self.home / "Library").mkdir()
-        (self.home / "Library" / "a.txt").write_bytes(b"same")
+        protected = computer.protected_folder()
+        protected.mkdir()
+        (protected / "a.txt").write_bytes(b"same")
         self.assertEqual(self.groups(self.home), [])
 
     def test_big_old_needs_both(self):
         self.put("big-old", b"a" * 2000, 100)
         self.put("big-new", b"b" * 2000, 1)
         self.put("small-old", b"c", 100)
-        # Files made on a Mac carry today's creation date, so ignore it for this test.
-        real = os.lstat
-
-        def no_birthtime(p):
-            st = real(p)
-            return mock.Mock(spec_set=["st_mode", "st_size", "st_mtime", "st_mtime_ns", "st_ino", "st_dev"],
-                             **{k: getattr(st, k) for k in ("st_mode", "st_size", "st_mtime", "st_mtime_ns", "st_ino", "st_dev")})
-
-        with mock.patch("scanner.os.lstat", no_birthtime):
+        # macOS and Windows also record today's creation date, so ignore it for this test.
+        with mock.patch("scanner._created", lambda st: 0):
             r = scan([self.desk], 1000, 30)
         self.assertEqual([Path(r.files[i].path).name for i in r.big_old], ["big-old"])
 
@@ -142,6 +142,75 @@ class TrashTest(TempHome):
             self.cleaner.trash(["999"])
 
 
+class ComputerTest(TempHome):
+    def test_system_labels(self):
+        self.assertEqual(computer.macos_label("12.7.6"), "macOS Monterey 12.7.6")
+        self.assertEqual(computer.macos_label("99.1"), "macOS 99.1")
+        self.assertEqual(
+            computer.windows_label("Windows 10 Home", "24H2", 26100, False), "Windows 11 Home 24H2 (build 26100)")
+        self.assertEqual(
+            computer.windows_label("Windows 10 Pro", "22H2", 19045, False), "Windows 10 Pro 22H2 (build 19045)")
+
+    def test_details_are_filled_in(self):
+        labels = [d["label"] for d in computer.details()]
+        self.assertEqual(labels, ["Computer", "System", "Processor", "Memory", "Free space"])
+
+    def test_one_failing_detail_does_not_hide_the_rest(self):
+        with mock.patch("computer._processor", side_effect=OSError):
+            self.assertEqual(len(computer.details()), 4)
+
+    def test_cloud_only_and_hidden_windows_files_are_recognised(self):
+        online = mock.Mock(spec=["st_file_attributes"], st_file_attributes=0x400000)
+        hidden = mock.Mock(spec=["st_file_attributes"], st_file_attributes=0x2)
+        normal = mock.Mock(spec=["st_file_attributes"], st_file_attributes=0x20)
+        self.assertTrue(scanner._is_cloud_only(online))
+        self.assertTrue(scanner._is_hidden("a.txt", hidden))
+        self.assertFalse(scanner._is_cloud_only(normal) or scanner._is_hidden("a.txt", normal))
+
+
+@unittest.skipUnless(sys.platform == "win32", "needs Windows")
+class WindowsTest(unittest.TestCase):
+    def test_common_folders_come_from_windows(self):
+        self.assertIn("Desktop", [f["name"] for f in computer.common_folders()])
+
+    def test_program_folder_and_junction_are_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ("a.txt", "program/a.txt", "program/lib.dll"):
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_bytes(b"same")
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "loop"), str(root)],
+                           check=True, capture_output=True)
+            result = scan([root], 1, 0)
+            os.rmdir(root / "loop")
+            self.assertEqual((result.files_seen, result.groups), (1, []))
+
+    def test_file_in_use_is_left_alone(self):
+        path = Path.home() / f"desktop-cleaner-{uuid.uuid4().hex}.txt"
+        path.write_text("busy")
+        self.addCleanup(path.unlink)
+        with open(path):
+            with self.assertRaises(trash.TrashError):
+                trash.move_to_trash(str(path))
+        self.assertTrue(path.exists())
+
+
+@unittest.skipUnless(os.environ.get("REAL_TRASH_TEST"), "leaves a small file in your Trash")
+class RealTrashTest(unittest.TestCase):
+    def test_file_can_be_found_in_the_trash(self):
+        name = f"desktop cleaner tést {uuid.uuid4().hex}.txt"
+        path = Path.home() / name
+        path.write_text("safe to delete")
+        trash.move_to_trash(str(path))
+        self.assertFalse(path.exists())
+        if computer.IS_WINDOWS:
+            # Windows keeps the original path in a small $I file beside each recycled file.
+            records = glob.glob(path.anchor + r"$Recycle.Bin\*\$I*")
+            self.assertTrue(any(name.encode("utf-16-le") in Path(r).read_bytes() for r in records))
+        elif computer.IS_MAC:
+            self.assertTrue((Path.home() / ".Trash" / name).exists())
+
+
 class FinderTest(unittest.TestCase):
     def test_path_is_an_argument_not_script_text(self):
         nasty = '/tmp/a" & (do shell script "x") & ".txt'
@@ -185,10 +254,14 @@ class ServerTest(TempHome):
         self.assertEqual(self.call("/api/state", **{"X-Token": self.token}), 200)
         self.assertEqual(self.call("/", Host="evil.example"), 403)
 
-    def test_folders_outside_home_and_library_are_refused(self):
-        (self.home / "Library").mkdir()
-        os.symlink("/usr", self.home / "sneaky")
-        for folder in ("/", "/usr", "~/..", "~/Library", "~/sneaky", "~/missing"):
+    def test_folders_outside_home_and_app_data_are_refused(self):
+        protected = computer.protected_folder()
+        (protected / "Sub").mkdir(parents=True)
+        folders = ["/", "~/..", str(protected), str(protected / "Sub"), "~/missing"]
+        if not computer.IS_WINDOWS:
+            os.symlink("/usr", self.home / "sneaky")
+            folders += ["/usr", "~/sneaky"]
+        for folder in folders:
             body = {"folders": [folder], "minMb": 1, "minDays": 1}
             self.assertEqual(self.call("/api/scan", body, **{"X-Token": self.token}), 400, folder)
 

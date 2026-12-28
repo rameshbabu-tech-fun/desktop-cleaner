@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
+from computer import IS_WINDOWS, protected_folder
+
 HEAD_BYTES = 64 * 1024
 CHUNK_BYTES = 1024 * 1024
 
@@ -24,9 +26,14 @@ PROJECT_MARKERS = {
     ".git", "pom.xml", "build.gradle", "build.gradle.kts", "package.json",
     "pyproject.toml", "Cargo.toml", "go.mod",
 }
+PROJECT_SUFFIXES = {".sln", ".csproj", ".vcxproj"}
 SKIPPED_FOLDERS = {"node_modules", "__pycache__", "venv"}
 # Set by macOS on files whose content is only in iCloud. Reading one would download it.
 SF_DATALESS = 0x40000000
+# The Windows equivalents, used by OneDrive: offline, recall on open, recall on data access.
+WINDOWS_CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000
+WINDOWS_HIDDEN_OR_SYSTEM = 0x2 | 0x4
+WINDOWS_JUNCTION = 0xA0000003  # a folder that points to another folder
 
 COPY_NAME = re.compile(r"( copy( \d+)?|\s?\(\d+\)|[ _-]\d)$", re.IGNORECASE)
 
@@ -79,6 +86,35 @@ def _is_package(name: str) -> bool:
     return os.path.splitext(name)[1].lower() in PACKAGE_SUFFIXES
 
 
+def _is_project(names: List[str]) -> bool:
+    return any(n in PROJECT_MARKERS or os.path.splitext(n)[1].lower() in PROJECT_SUFFIXES for n in names)
+
+
+def _is_program_folder(names: List[str]) -> bool:
+    """A Windows program that runs from its own folder needs every file in it."""
+    return IS_WINDOWS and any(n.lower().endswith(".dll") for n in names)
+
+
+def _is_hidden(name: str, st: os.stat_result) -> bool:
+    return name.startswith(".") or bool(
+        getattr(st, "st_file_attributes", 0) & WINDOWS_HIDDEN_OR_SYSTEM
+    )
+
+
+def _is_cloud_only(st: os.stat_result) -> bool:
+    return bool(
+        getattr(st, "st_flags", 0) & SF_DATALESS
+        or getattr(st, "st_file_attributes", 0) & WINDOWS_CLOUD_ONLY
+    )
+
+
+def _created(st: os.stat_result) -> float:
+    """When the file arrived on this disk, or 0 where the system doesn't record it."""
+    if hasattr(st, "st_birthtime"):
+        return st.st_birthtime
+    return st.st_ctime if IS_WINDOWS else 0
+
+
 def scan(
     folders: List[Path],
     min_big_bytes: int,
@@ -114,7 +150,7 @@ def _collect(
     # Overlapping folders and hard links lead to the same file on disk, so count it once.
     seen: Set[Tuple[int, int]] = set()
     unreadable = 0
-    library = Path.home().resolve() / "Library"
+    protected = protected_folder()
     pending = [(folder, True) for folder in folders]
 
     while pending:
@@ -127,28 +163,33 @@ def _collect(
         except OSError:
             unreadable += 1
             continue
-        if not chosen_by_user and any(e.name in PROJECT_MARKERS for e in entries):
+        names = [e.name for e in entries]
+        if not chosen_by_user and (_is_project(names) or _is_program_folder(names)):
             continue
 
         for entry in entries:
-            if entry.name.startswith(".") or entry.is_symlink():
-                continue
             try:
+                st = os.lstat(entry.path)
+                if (
+                    _is_hidden(entry.name, st)
+                    or stat.S_ISLNK(st.st_mode)
+                    or getattr(st, "st_reparse_tag", 0) == WINDOWS_JUNCTION
+                ):
+                    continue
                 if entry.is_dir(follow_symlinks=False):
                     if (
                         entry.name not in SKIPPED_FOLDERS
                         and not _is_package(entry.name)
-                        and Path(entry.path) != library
+                        and Path(entry.path) != protected
                     ):
                         pending.append((Path(entry.path), False))
                     continue
-                st = os.lstat(entry.path)
             except OSError:
                 unreadable += 1
                 continue
             if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
                 continue
-            if getattr(st, "st_flags", 0) & SF_DATALESS:
+            if _is_cloud_only(st):
                 continue
             key = (st.st_dev, st.st_ino)
             if key in seen:
@@ -162,7 +203,7 @@ def _collect(
                     mtime_ns=st.st_mtime_ns,
                     inode=st.st_ino,
                     device=st.st_dev,
-                    changed=max(st.st_mtime, getattr(st, "st_birthtime", 0)),
+                    changed=max(st.st_mtime, _created(st)),
                 )
             )
             progress.files_seen = len(found)
