@@ -1,11 +1,8 @@
-"""Desktop Cleaner. Run `python3 app.py` and it opens in your browser."""
+"""Desktop Cleaner. Run `python3 app.py` (`py app.py` on Windows) and it opens in your browser."""
 from __future__ import annotations
 
 import json
-import mimetypes
 import secrets
-import subprocess
-import sys
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,13 +10,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
+import computer
 from scanner import FileInfo, Progress, ScanCancelled, ScanResult, scan
 from trash import TrashError, move_to_trash
 
 UI = Path(__file__).resolve().parent / "ui"
 PORT = 8765
-COMMON_FOLDERS = ["Desktop", "Downloads", "Documents", "Pictures", "Movies", "Music"]
-PREVIEW_TYPES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic"}
+PREVIEW_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".gif": "image/gif", ".webp": "image/webp", ".heic": "image/heic",
+}
 MAX_BODY = 5 * 1024 * 1024
 
 
@@ -125,14 +125,13 @@ class Cleaner:
             }
             if self.result is not None:
                 r = self.result
-                home = str(Path.home().resolve())
                 out["result"] = {
                     "filesSeen": r.files_seen, "unreadable": r.unreadable,
                     "groups": r.groups, "bigOld": r.big_old,
                     "files": {
                         i: {
                             "name": Path(f.path).name,
-                            "folder": str(Path(f.path).parent).replace(home, "~", 1),
+                            "folder": short_folder(f.path),
                             "size": f.size, "changed": f.changed,
                             "preview": Path(f.path).suffix.lower() in PREVIEW_TYPES,
                         }
@@ -143,17 +142,24 @@ class Cleaner:
 
 
 def check_folder(text: str) -> Path:
-    """Only folders inside the user's home, and never ~/Library, where apps keep their data."""
-    home = Path.home().resolve()
+    """Only folders inside the user's home, and never the one where apps keep their data."""
     path = Path(text).expanduser().resolve()
     if not path.is_dir():
         raise UserError(f"Can't find the folder {text}")
-    if path != home and home not in path.parents:
+    if not computer.is_inside(path, computer.home()):
         raise UserError("Only folders inside your home folder can be scanned.")
-    library = home / "Library"
-    if path == library or library in path.parents:
-        raise UserError("The Library folder holds app data, so it can't be scanned.")
+    protected = computer.protected_folder()
+    if computer.is_inside(path, protected):
+        raise UserError(f"The {protected.name} folder holds app data, so it can't be scanned.")
     return path
+
+
+def short_folder(path: str) -> str:
+    """The file's folder for display, with the home folder shortened to ~ except on Windows."""
+    folder, home = Path(path).parent, computer.home()
+    if computer.IS_WINDOWS or (folder != home and home not in folder.parents):
+        return str(folder)
+    return str(Path("~") / folder.relative_to(home))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -201,9 +207,12 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(url.query)
         if not self._token_ok(self.headers.get("X-Token") or query.get("token", [""])[0]):
             return self._json({"error": "This page is out of date. Reload it."}, 403)
-        if url.path == "/api/folders":
-            home = Path.home()
-            return self._json([n for n in COMMON_FOLDERS if (home / n).is_dir()])
+        if url.path == "/api/computer":
+            return self._json({
+                "details": computer.details(),
+                "folders": computer.common_folders(),
+                "words": computer.words(),
+            })
         if url.path == "/api/state":
             return self._json(self.cleaner.state())
         if url.path == "/preview":
@@ -218,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             body = Path(f.path).read_bytes()
         except (UserError, OSError):
             return self._json({"error": "No preview"}, 404)
-        self._send(200, body, mimetypes.guess_type(f.path)[0] or "image/heic")
+        self._send(200, body, PREVIEW_TYPES[Path(f.path).suffix.lower()])
 
     def do_POST(self) -> None:
         if not self._host_ok() or not self._token_ok(self.headers.get("X-Token")):
@@ -241,9 +250,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self.cleaner.trash([str(i) for i in data["ids"]]))
             elif route == "/api/reveal":
                 f = self.cleaner.file(str(data["id"]))
-                if sys.platform != "darwin":
-                    raise UserError("Show in Finder works on a Mac only.")
-                subprocess.run(["open", "-R", f.path], check=False)
+                try:
+                    computer.reveal(f.path)
+                except OSError as e:
+                    raise UserError(str(e))
                 self._json({"ok": True})
             else:
                 self._json({"error": "Not found"}, 404)
@@ -253,10 +263,15 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "That request didn't make sense."}, 400)
 
 
-def make_server(port: int) -> ThreadingHTTPServer:
+class Server(ThreadingHTTPServer):
+    # On Windows this option would let two copies of the app share one port.
+    allow_reuse_address = not computer.IS_WINDOWS
+
+
+def make_server(port: int) -> Server:
     handler = type("BoundHandler", (Handler,), {"cleaner": Cleaner(), "token": secrets.token_urlsafe(24)})
     # 127.0.0.1 means only this computer can reach the app.
-    return ThreadingHTTPServer(("127.0.0.1", port), handler)
+    return Server(("127.0.0.1", port), handler)
 
 
 def main() -> None:

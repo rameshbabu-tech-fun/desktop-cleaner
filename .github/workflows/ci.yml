@@ -17,8 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-24.04, python: "3.9" }
           - { os: macos-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.9" }
+          - { os: windows-latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -26,3 +28,6 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Run tests
         run: python -m unittest discover tests -v
+        env:
+          # Moves one small test file to the real Trash or Recycle Bin.
+          REAL_TRASH_TEST: "1"
