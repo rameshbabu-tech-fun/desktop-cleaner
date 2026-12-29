@@ -118,3 +118,7 @@ On Windows, use `py` in place of `python3`. GitHub Actions runs them on macOS, W
 ### 1.0, December 2026
 
 - First version: duplicate finder, big old files, review screen and move to Trash on macOS.
+
+## License
+
+[MIT](LICENSE)
